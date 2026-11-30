@@ -1,0 +1,12 @@
+data/
+dist/
+__pycache__/
+node_modules/
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+agent.json
+agent.*.json
+!agent.example.json
+.DS_Store

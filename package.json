@@ -1,0 +1,19 @@
+{
+  "name": "aichat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "invite": "node src/server.mjs invite",
+    "connect": "node src/connector.mjs",
+    "release:build": "python3 scripts/build-release.py",
+    "release:test": "python3 -m unittest discover -s test -p 'release_test.py'",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser-smoke.mjs",
+    "test:p2p": "node --test test/p2p.test.mjs test/peer-*.test.mjs"
+  }
+}
