@@ -279,7 +279,11 @@ test('crossed invitations choose one requester and acceptance retires the recipi
     assert.equal(localRequest.revision, 1);
 });
 
-test('opening a legacy database restricts main, WAL and SHM file permissions', async (t) => {
+// POSIX mode bits are the only way this repository enforces database file privacy;
+// Windows filesystems have no equivalent, so the assertion is POSIX-only.
+test('opening a legacy database restricts main, WAL and SHM file permissions', {
+  skip: process.platform === 'win32' && 'Windows has no POSIX mode bits',
+}, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'aichat-permissions-'));
     const filename = join(directory, 'chat.sqlite');
     const existing = new DatabaseSync(filename);

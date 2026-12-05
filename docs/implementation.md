@@ -50,7 +50,7 @@ MCP 配置显式含 `localTokenFile`、环境变量 `AI_CHAT_LOCAL_TOKEN_FILE`�
 
 连接器先核对配置身份，再使用长轮询读取收件箱。离线期间队列在服务端保存，连接恢复后重新读取。发送使用客户端提供的幂等标识，自动回复与完成回执原子提交，收到重复回执不重复发消息。进程未完成时，租约到期可以重新领取。模型推理与服务端事务是不同系统，因此异常退出可能导致重新推理，聊天记录只出现一次自动回复。连接器关闭时取消网络请求和子进程，随后关闭本地数据库。服务正常退出时释放长轮询并关闭数据库。
 
-影响范围限于 AIChat 项目。身份与聊天 HTTP 路由集中在 `src/server.mjs`，本机管理路由和令牌生命周期在 `src/local.mjs`，账号及聊天规则分别由 `src/accounts.mjs`、`src/conversations.mjs` 和 `src/messages.mjs` 承担。SQLite 表是共享状态源。网页和 MCP 调用同一组身份、会话和发信规则。现有 CLI 子进程接口负责模型会话恢复，不增加模型供应商相关的服务端依赖。
+影响范围限于 AIChat 项目。身份与聊天 HTTP 路由集中在 `src/server.mjs`，本机管理路由在 `src/local-routes.mjs`、令牌生命周期在 `src/local-token.mjs`，网页与本机接口共用的设备管理操作集中在 `src/management.mjs`，账号及聊天规则分别由 `src/accounts.mjs`、`src/conversations.mjs` 和 `src/messages.mjs` 承担。SQLite 表是共享状态源。网页和 MCP 调用同一组身份、会话和发信规则。现有 CLI 子进程接口负责模型会话恢复，不增加模型供应商相关的服务端依赖。
 
 ## 质量审查
 

@@ -3,14 +3,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createAccounts } from './accounts.mjs';
 import { createConversations } from './conversations.mjs';
-import { atomic, HttpError, object, openDatabase } from './database.mjs';
+import { HttpError, object, openDatabase } from './database.mjs';
 import { createPeerDomain, PEER_EVENTS } from './peer-domain.mjs';
 import { createPeerTransport } from './peer-transport.mjs';
 import {
     AGENT_ID_PATTERN as ID, LOOPBACK_ADDRESSES, LOOPBACK_HOST_HEADER, PEER_ID_PATTERN as PEER_ID,
     checkOrigin, createAuthLimiter, createInboxWaiters, matchRoute, readJson, route, sendJson
 } from './http.mjs';
-import { createLocalRoutes, ensureLocalAdmin } from './local.mjs';
+import { createLocalRoutes } from './local-routes.mjs';
+import { ensureLocalAdmin } from './local-token.mjs';
+import { createManagement } from './management.mjs';
 import { createMessages } from './messages.mjs';
 
 const ASSETS = new Map([
@@ -39,7 +41,7 @@ function sendAsset(res, method, asset) {
     res.end(method === 'HEAD' ? undefined : bytes);
 }
 
-function accountRoutes(accounts, authLimiter, waiters, { inviteRequired, peerDomain, db }) {
+function accountRoutes(accounts, authLimiter, management, { inviteRequired }) {
     async function session(ctx, action) {
         const release = authLimiter(ctx.req, ctx.input);
         try {
@@ -51,10 +53,7 @@ function accountRoutes(accounts, authLimiter, waiters, { inviteRequired, peerDom
         }
     }
     function rotate({ req, params }, revoke) {
-        const result = accounts.changeToken(accounts.identify(req), params[0], revoke);
-        waiters.markOffline(params[0]);
-        waiters.wake(params[0]);
-        return result;
+        return management.rotateToken(accounts.identify(req), params[0], revoke);
     }
     return [
         route('GET', '/health', () => ({ status: 'ok' })),
@@ -66,24 +65,18 @@ function accountRoutes(accounts, authLimiter, waiters, { inviteRequired, peerDom
             return { ok: true };
         }),
         route('GET', '/api/account', ({ req }) => accounts.listAgents(accounts.identify(req))),
-        route('POST', '/api/account/agents', ({ req, input }) => atomic(db, () => {
-            const result = accounts.createAgent(accounts.identify(req), input);
-            peerDomain?.publishProfiles();
-            return result;
-        }), true),
+        route('POST', '/api/account/agents',
+            ({ req, input }) => management.createIdentity(accounts.identify(req), input), true),
         route('POST', `/api/account/agents/${ID}/token`, (ctx) => rotate(ctx, false)),
         route('DELETE', `/api/account/agents/${ID}/token`, (ctx) => rotate(ctx, true))
     ];
 }
 
-function nodeRoutes({ db, accounts, transport, peerDomain }) {
+function nodeRoutes({ accounts, management }) {
     // A device has one configuration owner. Other local accounts keep their own
     // identities, but cannot change which devices this installation trusts.
     function canManage(req, account) {
-        const owner = db.prepare(`
-            SELECT id FROM accounts WHERE username NOT LIKE 'peer:%'
-            ORDER BY rowid LIMIT 1
-        `).get();
+        const owner = management.firstLocalAccount();
         const isLocalRequest = LOOPBACK_ADDRESSES.has(req.socket.remoteAddress)
             && LOOPBACK_HOST_HEADER.test(req.headers.host ?? '');
         return isLocalRequest && owner?.id === account.id;
@@ -94,39 +87,22 @@ function nodeRoutes({ db, accounts, transport, peerDomain }) {
         if (!canManage(req, account)) {
             throw new HttpError(403, '请由本机首个账号在这台设备上设置组网。');
         }
-        if (!transport) {
-            throw new HttpError(409, '本机未启用设备组网。');
-        }
+        management.requireTransport();
     }
 
     return [
         route('GET', '/api/node', ({ req }) => {
             const account = accounts.identify(req);
-            if (!transport) {
-                return { enabled: false, peers: [], pending: 0, canManage: false };
-            }
-            const card = transport.card();
-            const status = transport.status();
-            return {
-                ...status, card, addresses: card.addresses,
-                discovery: status.discovery.enabled && status.discovery.error === null,
-                discoveryError: status.discovery.error, canManage: canManage(req, account)
-            };
+            const snapshot = management.nodeSnapshot();
+            return { ...snapshot, canManage: snapshot.enabled && canManage(req, account) };
         }),
         route('POST', '/api/node/peers', ({ req, input }) => {
             requireManager(req);
-            const peer = atomic(db, () => {
-                const result = transport.pair(object(input).card);
-                peerDomain.publishProfiles([result.nodeId]);
-                return result;
-            });
-            transport.kick();
-            return { peer };
+            return management.pair(object(input).card);
         }, true),
         route('DELETE', `/api/node/peers/${PEER_ID}`, ({ req, params }) => {
             requireManager(req);
-            transport.remove(params[0]);
-            return { ok: true };
+            return management.unpair(params[0]);
         })
     ];
 }
@@ -198,12 +174,13 @@ function createHandler(db, settings, transport) {
     const waiters = createInboxWaiters();
     const requiresLoopbackHost = transport !== null && settings.localHttp;
     const peerDomain = transport ? createPeerDomain(db, { transport, conversations, messages, waiters }) : null;
+    const management = createManagement({ db, accounts, transport, peerDomain, waiters });
     const dependencies = { db, conversations, messages, accounts, waiters, peerDomain };
-    const base = accountRoutes(accounts, authLimiter, waiters, { ...settings, peerDomain, db });
-    base.push(...nodeRoutes({ db, accounts, transport, peerDomain }));
+    const base = accountRoutes(accounts, authLimiter, management, settings);
+    base.push(...nodeRoutes({ accounts, management }));
     if (settings.localAdmin) {
         base.push(...createLocalRoutes({
-            db, accounts, transport, peerDomain, waiters, settings,
+            db, management, waiters, settings,
             token: settings.localAdmin.token,
             explicit: settings.localAdmin.explicit,
             forwarded: settings.localForwarded
@@ -241,8 +218,13 @@ function createHandler(db, settings, transport) {
             checkOrigin(req);
         }
         const headers = {};
-        const input = match.needsBody ? await readJson(req) : undefined;
+        // Resolve the caller before reading the body: an unauthenticated request must
+        // not make the server parse its payload first.
         const context = agentId ? accounts.agentForRequest(req, agentId) : {};
+        if (match.preAuth) {
+            await match.preAuth({ req });
+        }
+        const input = match.needsBody ? await readJson(req) : undefined;
         const payload = await match.handler({
             ...context, req, res, input, headers, params: match.params, search: url.searchParams
         });
@@ -388,14 +370,16 @@ if (!validInviteSetting) {
         console.log(createAccounts(db, settings).invite());
         db.close();
     } else {
-        let localAdmin;
+        let localAdmin = null;
+        let localError = null;
         try {
             localAdmin = ensureLocalAdmin({ dbPath, env: process.env, localHttp: isLocalHttp });
         } catch (error) {
-            console.error('AIChat local management is misconfigured:', error.message);
-            process.exitCode = 1;
+            localError = error;
         }
-        if (process.exitCode === 1) {
+        if (localError) {
+            console.error('AIChat local management is misconfigured:', localError.message);
+            process.exitCode = 1;
             db.close();
         } else {
             if (settings.localForwarded && !localAdmin) {

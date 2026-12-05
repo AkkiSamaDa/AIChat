@@ -14,8 +14,13 @@ export const PEER_ID_PATTERN = '([a-f0-9]{64})';
 export const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 export const LOOPBACK_HOST_HEADER = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
 
-export function route(method, path, handler, needsBody = false) {
-    return { method, pattern: new RegExp(`^${path}$`), handler, needsBody };
+/**
+ * Describe one route. `preAuth` runs before the dispatcher reads the request body,
+ * so a route that mutates state can reject an unauthorized caller without paying
+ * for a body parse first.
+ */
+export function route(method, path, handler, needsBody = false, preAuth = null) {
+    return { method, pattern: new RegExp(`^${path}$`), handler, needsBody, preAuth };
 }
 
 export function matchRoute(routes, method, path) {

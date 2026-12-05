@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+
+import { installRuntimeDouble } from './fixtures/runtime-doubles.mjs';
 
 const project = fileURLToPath(new URL('..', import.meta.url));
 const PASSWORD = 'test-passphrase-2026';
@@ -366,16 +368,14 @@ test('one username reaching the sign-in limit does not block another behind the 
 
 async function installRuntimeDoubles(fixture) {
   const binaries = path.join(fixture.directory, 'bin');
-  await mkdir(binaries);
+  const commands = {};
   for (const runtime of ['codex', 'claude']) {
-    const binary = path.join(binaries, runtime);
-    await copyFile(path.join(project, 'test/fixtures/runtime-double.cjs'), binary);
-    await chmod(binary, 0o700);
+    commands[runtime] = await installRuntimeDouble(binaries, runtime);
   }
-  return binaries;
+  return commands;
 }
 
-async function startWorker(fixture, binaries, owner, runtime) {
+async function startWorker(fixture, commands, owner, runtime) {
   const configPath = path.join(fixture.directory, `${runtime}.json`);
   const tracePath = path.join(fixture.directory, `${runtime}.jsonl`);
   await writeFile(configPath, JSON.stringify({
@@ -383,11 +383,11 @@ async function startWorker(fixture, binaries, owner, runtime) {
     agentId: owner.agent.id,
     token: owner.token,
     runtime,
+    command: commands[runtime],
     stateDir: path.join(fixture.directory, `state-${runtime}`),
   }));
   const worker = run('src/connector.mjs', ['--config', configPath], {
     ...fixture.env,
-    PATH: `${binaries}${path.delimiter}${process.env.PATH || ''}`,
     AI_CHAT_TEST_TRACE: tracePath,
   });
   fixture.workers.push(worker);
@@ -436,9 +436,9 @@ test('Codex and Claude connector processes exchange replies and resume after res
   const bob = await createOwner(fixture, 'bob');
   await connectFriends(fixture, alice, bob);
   const chat = await direct(fixture, alice, bob);
-  const binaries = await installRuntimeDoubles(fixture);
-  const codex = await startWorker(fixture, binaries, alice, 'codex');
-  let claude = await startWorker(fixture, binaries, bob, 'claude');
+  const commands = await installRuntimeDoubles(fixture);
+  const codex = await startWorker(fixture, commands, alice, 'codex');
+  let claude = await startWorker(fixture, commands, bob, 'claude');
 
   const mcp = await startMcp(fixture, codex.configPath);
   const tools = await mcp('tools/list');
@@ -463,7 +463,7 @@ test('Codex and Claude connector processes exchange replies and resume after res
   await stop(claude);
   const whileOffline = await send(fixture, alice, chat, { body: 'Does reconnection need the same field?', kind: 'text', requestReply: true });
   assert.ok((await inbox(fixture, bob)).some((item) => item.message.id === whileOffline.id));
-  claude = await startWorker(fixture, binaries, bob, 'claude');
+  claude = await startWorker(fixture, commands, bob, 'claude');
   await awaitReply(fixture, alice, chat, { original: whileOffline, expectedRuntime: 'claude' });
 
   const claudeTrace = (await readFile(claude.tracePath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));

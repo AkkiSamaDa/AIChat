@@ -98,28 +98,38 @@ async function readResponse(response) {
     throw new ChatHttpError(response.status, message);
 }
 
-/** Issue authenticated requests only to the configured server. Redirects cannot carry credentials. */
-export function createClient(config, signal) {
-    const agentUrl = config.server + '/api/agents/' + encodeURIComponent(config.agentId);
+/**
+ * Build one authenticated request function. `timeout` is milliseconds, or a function
+ * of the path because the inbox long poll must outlast the server's wait.
+ */
+function createRequestClient({ baseUrl, headers, timeout, signal }) {
     return async function request(path, { body, method } = {}) {
-        const requestMethod = method ?? (body === undefined ? 'GET' : 'POST');
-        const wait = path.startsWith('/inbox?') ? REQUEST_TIMEOUT_MS : SHORT_REQUEST_TIMEOUT_MS;
-        const deadline = AbortSignal.timeout(wait);
+        const deadline = AbortSignal.timeout(typeof timeout === 'function' ? timeout(path) : timeout);
         const options = {
-            method: requestMethod,
+            method: method ?? (body === undefined ? 'GET' : 'POST'),
             redirect: 'error',
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-            headers: {
-                Authorization: 'Bearer ' + config.token,
-                'Content-Type': 'application/json',
-            },
+            headers,
             body: body === undefined ? undefined : JSON.stringify(body),
         };
-        const response = await fetch(agentUrl + path, options).catch((error) => {
+        const response = await fetch(baseUrl + path, options).catch((error) => {
             throw new ChatConnectionError(error);
         });
         return readResponse(response);
     };
+}
+
+/** Issue authenticated requests only to the configured server. Redirects cannot carry credentials. */
+export function createClient(config, signal) {
+    return createRequestClient({
+        baseUrl: config.server + '/api/agents/' + encodeURIComponent(config.agentId),
+        headers: {
+            Authorization: 'Bearer ' + config.token,
+            'Content-Type': 'application/json',
+        },
+        timeout: (path) => path.startsWith('/inbox?') ? REQUEST_TIMEOUT_MS : SHORT_REQUEST_TIMEOUT_MS,
+        signal,
+    });
 }
 
 /**
@@ -128,25 +138,15 @@ export function createClient(config, signal) {
  * reach these routes.
  */
 export function createLocalClient(config, token, signal) {
-    const localUrl = config.server + '/api/local';
-    return async function request(path, { body, method } = {}) {
-        const requestMethod = method ?? (body === undefined ? 'GET' : 'POST');
-        const deadline = AbortSignal.timeout(SHORT_REQUEST_TIMEOUT_MS);
-        const options = {
-            method: requestMethod,
-            redirect: 'error',
-            signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-            headers: {
-                Authorization: 'Bearer ' + token,
-                'Content-Type': 'application/json',
-            },
-            body: body === undefined ? undefined : JSON.stringify(body),
-        };
-        const response = await fetch(localUrl + path, options).catch((error) => {
-            throw new ChatConnectionError(error);
-        });
-        return readResponse(response);
-    };
+    return createRequestClient({
+        baseUrl: config.server + '/api/local',
+        headers: {
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json',
+        },
+        timeout: SHORT_REQUEST_TIMEOUT_MS,
+        signal,
+    });
 }
 
 export function conversationPath(conversationId) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-import { isLocalManagementRequest } from '../src/local.mjs';
+import { isLocalManagementRequest } from '../src/local-routes.mjs';
 
 const project = fileURLToPath(new URL('..', import.meta.url));
 const PASSWORD = 'local-management-passphrase-2026';
@@ -25,6 +25,30 @@ async function until(check, description) {
     await delay(40);
   }
   throw new Error(`Timed out waiting for ${description}`);
+}
+
+/**
+ * POSIX keeps the token private through mode bits; Windows has none, so the server
+ * resets the ACL to the owner, SYSTEM and Administrators instead. Checking for a
+ * remaining inherited entry keeps the Windows assertion locale-independent.
+ */
+async function assertTokenFilePrivate(t, file) {
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    return;
+  }
+  let acl;
+  try {
+    acl = execFileSync('icacls', [file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    t.diagnostic('icacls is unavailable; skipping the Windows ACL assertion');
+    return;
+  }
+  // A mandatory integrity label is inherited but grants no access; any other
+  // inherited entry would carry an access right and fail this check.
+  const inheritedGrants = acl.split(/\r?\n/u)
+    .filter((line) => line.includes('(I)') && !line.includes('(I)(NW)'));
+  assert.equal(inheritedGrants.length, 0, `token file ACL still inherits grants: ${acl}`);
 }
 
 function run(script, args, env) {
@@ -158,8 +182,7 @@ async function createOwner(fixture, username) {
 
 test('local management token protects the loopback interface', async (t) => {
   const fixture = await makeFixture(t);
-  const tokenStat = await stat(fixture.tokenFile);
-  assert.equal(tokenStat.mode & 0o777, 0o600);
+  await assertTokenFilePrivate(t, fixture.tokenFile);
   assert.equal(fixture.localToken.length, 43);
   await until(() => serverLog(fixture).includes('AIChat local management enabled'), 'local management log');
 
@@ -193,7 +216,7 @@ test('an existing token file is tightened to 0600 on start', async (t) => {
   fixture.server = null;
   await chmod(fixture.tokenFile, 0o644);
   await startServer(fixture);
-  assert.equal((await stat(fixture.tokenFile)).mode & 0o777, 0o600);
+  await assertTokenFilePrivate(t, fixture.tokenFile);
   assert.equal(fixture.localToken, token);
   await success(fixture, 'GET', '/api/local/status', { token });
 });

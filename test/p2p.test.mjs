@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +11,8 @@ import { request as httpRequest } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+
+import { installRuntimeDouble } from './fixtures/runtime-doubles.mjs';
 
 const PROJECT = fileURLToPath(new URL('..', import.meta.url));
 const PASSWORD = 'p2p-test-passphrase-2026';
@@ -263,27 +265,22 @@ async function waitForMembers(owner, conversation, memberIds) {
 }
 
 async function installCliDouble(node, runtime) {
-  const binaries = path.join(node.directory, 'runtime-bin');
-  await mkdir(binaries);
-  const executable = path.join(binaries, runtime);
-  await copyFile(path.join(PROJECT, 'test/fixtures/runtime-double.cjs'), executable);
-  await chmod(executable, 0o700);
-  return binaries;
+  return installRuntimeDouble(path.join(node.directory, 'runtime-bin'), runtime);
 }
 
 async function startConnector(owner, runtime) {
   const node = owner.node;
-  const binaries = await installCliDouble(node, runtime);
+  const command = await installCliDouble(node, runtime);
   const configPath = path.join(node.directory, `${runtime}-connector.json`);
   const tracePath = path.join(node.directory, `${runtime}-trace.jsonl`);
   await writeFile(configPath, JSON.stringify({
-    server: node.baseUrl, agentId: owner.agent.id, token: owner.token, runtime,
+    server: node.baseUrl, agentId: owner.agent.id, token: owner.token, runtime, command,
     stateDir: path.join(node.directory, 'connector-state'),
   }), { mode: 0o600 });
   const child = spawn(process.execPath, ['src/connector.mjs', '--config', configPath], {
     cwd: PROJECT, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
-      ...node.env, PATH: `${binaries}${path.delimiter}${process.env.PATH || ''}`,
+      ...node.env,
       AI_CHAT_TEST_TRACE: tracePath,
     },
   });
@@ -551,7 +548,12 @@ test('removing a pairing cancels queued deliveries without claiming a remote rej
     'Re-pairing must not silently resurrect a delivery cancelled by the user');
 });
 
-test('local node shuts down with an unfinished HTTP body and closes its peer listener', { timeout: 15_000 }, async (t) => {
+// Windows terminates a process on SIGTERM instead of running its signal handler, so
+// the graceful-drain property this test checks only exists on POSIX.
+test('local node shuts down with an unfinished HTTP body and closes its peer listener', {
+  timeout: 15_000,
+  skip: process.platform === 'win32' && 'Windows cannot deliver SIGTERM to a child process',
+}, async (t) => {
   const node = await makeNode(t, 'shutdown');
   const url = new URL(node.baseUrl);
   const socket = connect({ host: url.hostname, port: Number(url.port) });

@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const { appendFileSync, readFileSync } = require('node:fs');
 const { basename } = require('node:path');
 
-const runtime = basename(process.argv[1]);
+// Windows shims run this file with its .cjs extension; the runtime is the script name.
+const runtime = basename(process.argv[1]).replace(/\.cjs$/u, '');
 const args = process.argv.slice(2);
 const prompt = readFileSync(0, 'utf8');
 const sessionId = runtime === 'codex'

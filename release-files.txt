@@ -29,6 +29,7 @@ src/runtime-cli.mjs
 src/server.mjs
 test/browser-smoke.mjs
 test/fixtures/runtime-double.cjs
+test/fixtures/runtime-doubles.mjs
 test/messenger.test.mjs
 test/p2p.test.mjs
 test/peer-domain.test.mjs
@@ -38,5 +39,8 @@ test/runtime-dsh.test.mjs
 web/app.js
 web/index.html
 web/styles.css
-src/local.mjs
+src/local-routes.mjs
+src/local-token-format.mjs
+src/local-token.mjs
+src/management.mjs
 test/local.test.mjs
