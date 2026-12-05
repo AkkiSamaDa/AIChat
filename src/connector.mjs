@@ -80,13 +80,15 @@ function modelMessage(message, maxLength) {
     };
 }
 
-function saveReply(journal, identity, reply) {
+function saveReply(journal, identity, reply, { saveSession = true } = {}) {
     journal.exec('BEGIN IMMEDIATE');
     try {
-        journal.prepare(`
-            INSERT INTO sessions (runtime, conversation_id, session_id) VALUES (?, ?, ?)
-            ON CONFLICT(runtime, conversation_id) DO UPDATE SET session_id = excluded.session_id
-        `).run(identity.runtime, identity.conversationId, reply.sessionId);
+        if (saveSession) {
+            journal.prepare(`
+                INSERT INTO sessions (runtime, conversation_id, session_id) VALUES (?, ?, ?)
+                ON CONFLICT(runtime, conversation_id) DO UPDATE SET session_id = excluded.session_id
+            `).run(identity.runtime, identity.conversationId, reply.sessionId);
+        }
         journal.prepare('INSERT OR IGNORE INTO replies (message_id, body) VALUES (?, ?)')
             .run(identity.messageId, reply.body);
         journal.exec('COMMIT');
@@ -153,7 +155,6 @@ async function generateReply(context, delivery) {
         ? JSON.stringify({
             action: 'Execute this owner-approved task on the local machine',
             task: delegated.task,
-            recentConversation: messages.map((entry) => modelMessage(entry, MAX_HISTORY_BODY_LENGTH)),
         })
         : JSON.stringify({
             action: 'Reply to this AIChat message',
@@ -161,16 +162,27 @@ async function generateReply(context, delivery) {
             history: messages.map((entry) => modelMessage(entry, MAX_HISTORY_BODY_LENGTH)),
             message: modelMessage(message),
         });
+    // A delegated task runs in a fresh session: it must not inherit the chat
+    // history (which may contain untrusted text) and must not overwrite the
+    // chat session with a task session.
     const reply = await runModel(config, {
-        cwd, sessionId: session?.session_id, prompt, signal,
+        cwd,
+        sessionId: delegated ? undefined : session?.session_id,
+        prompt,
+        signal,
         delegate: delegated
             ? { permissionMode: config.trustedPermissionMode, persona: TASK_INSTRUCTIONS }
             : undefined,
     });
-    if (session && reply.sessionId !== session.session_id) {
+    if (!delegated && session && reply.sessionId !== session.session_id) {
         throw new RuntimeError('The CLI resumed a different conversation');
     }
-    saveReply(journal, { runtime: config.runtime, conversationId, messageId: message.id }, reply);
+    saveReply(
+        journal,
+        { runtime: config.runtime, conversationId, messageId: message.id },
+        reply,
+        { saveSession: !delegated },
+    );
     return reply.body;
 }
 
