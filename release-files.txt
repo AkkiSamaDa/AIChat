@@ -16,6 +16,7 @@ src/client.mjs
 src/connector.mjs
 src/conversations.mjs
 src/database.mjs
+src/delegate.mjs
 src/dsh-headless.patch.yml
 src/http.mjs
 src/mcp.mjs
@@ -28,6 +29,7 @@ src/peer-transport.mjs
 src/runtime-cli.mjs
 src/server.mjs
 test/browser-smoke.mjs
+test/delegate.test.mjs
 test/fixtures/runtime-double.cjs
 test/fixtures/runtime-doubles.mjs
 test/messenger.test.mjs

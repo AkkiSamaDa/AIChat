@@ -8,6 +8,8 @@ const REQUEST_TIMEOUT_MS = 35_000;
 const SHORT_REQUEST_TIMEOUT_MS = 12_000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 const TOKEN_CHARACTERS = /^[A-Za-z0-9_-]+$/u;
+const AGENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const TRUSTED_PERMISSION_MODES = new Set(['workspace-write', 'danger-full-access']);
 
 function serverOrigin(configuredServer) {
     const server = new URL(configuredServer);
@@ -68,6 +70,16 @@ export async function loadConfig(args) {
     if (config.command !== undefined && (typeof config.command !== 'string' || !config.command)) {
         throw new Error('command must be a non-empty string when set.');
     }
+    const trustedAgentIds = config.trustedAgentIds ?? [];
+    const validTrustedAgents = Array.isArray(trustedAgentIds)
+        && trustedAgentIds.every((id) => typeof id === 'string' && AGENT_ID.test(id));
+    if (!validTrustedAgents) {
+        throw new Error('trustedAgentIds must be an array of agent IDs.');
+    }
+    const trustedPermissionMode = config.trustedPermissionMode ?? 'workspace-write';
+    if (!TRUSTED_PERMISSION_MODES.has(trustedPermissionMode)) {
+        throw new Error('trustedPermissionMode must be workspace-write or danger-full-access.');
+    }
     const identity = createHash('sha256')
         .update(JSON.stringify([server, config.agentId]))
         .digest('hex');
@@ -84,6 +96,8 @@ export async function loadConfig(args) {
         model: config.model,
         localTokenFile: config.localTokenFile ? resolve(configDirectory, config.localTokenFile) : null,
         command: config.command,
+        trustedAgentIds: [...new Set(trustedAgentIds)],
+        trustedPermissionMode,
     };
 }
 

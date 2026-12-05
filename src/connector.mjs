@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ChatConnectionError, ChatHttpError, conversationPath, createClient, loadConfig } from './client.mjs';
-import { isRuntimeSupported, runModel, RuntimeError, supportedRuntimes } from './runtime-cli.mjs';
+import { parseDelegatedTask } from './delegate.mjs';
+import { isRuntimeSupported, runModel, RuntimeError, supportedRuntimes, TASK_INSTRUCTIONS } from './runtime-cli.mjs';
 
 const LONG_POLL_MS = 25_000;
 const MAX_CONCURRENT_CONVERSATIONS = 3;
@@ -140,13 +141,32 @@ async function generateReply(context, delivery) {
     const reference = await readReference(config.contextFile);
     const session = journal.prepare('SELECT session_id FROM sessions WHERE runtime = ? AND conversation_id = ?')
         .get(config.runtime, conversationId);
-    const prompt = JSON.stringify({
-        action: 'Reply to this AIChat message',
-        ownerApprovedReference: reference,
-        history: messages.map((entry) => modelMessage(entry, MAX_HISTORY_BODY_LENGTH)),
-        message: modelMessage(message),
+    const delegated = parseDelegatedTask(config, message);
+    if (delegated && config.runtime !== 'dsh') {
+        // Only the dsh runtime can raise its sandbox per run; never pretend otherwise.
+        return `本机任务需要 dsh runtime，当前连接器使用 ${config.runtime}，无法执行。`;
+    }
+    if (delegated) {
+        console.log('AIChat delegated task from %s', message.senderId);
+    }
+    const prompt = delegated
+        ? JSON.stringify({
+            action: 'Execute this owner-approved task on the local machine',
+            task: delegated.task,
+            recentConversation: messages.map((entry) => modelMessage(entry, MAX_HISTORY_BODY_LENGTH)),
+        })
+        : JSON.stringify({
+            action: 'Reply to this AIChat message',
+            ownerApprovedReference: reference,
+            history: messages.map((entry) => modelMessage(entry, MAX_HISTORY_BODY_LENGTH)),
+            message: modelMessage(message),
+        });
+    const reply = await runModel(config, {
+        cwd, sessionId: session?.session_id, prompt, signal,
+        delegate: delegated
+            ? { permissionMode: config.trustedPermissionMode, persona: TASK_INSTRUCTIONS }
+            : undefined,
     });
-    const reply = await runModel(config, { cwd, sessionId: session?.session_id, prompt, signal });
     if (session && reply.sessionId !== session.session_id) {
         throw new RuntimeError('The CLI resumed a different conversation');
     }
