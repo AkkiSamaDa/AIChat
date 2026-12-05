@@ -65,6 +65,9 @@ export async function loadConfig(args) {
     if (!validIdentity || !validToken) {
         throw new Error('Set agentId and token in the config, or provide AICHAT_TOKEN.');
     }
+    if (config.command !== undefined && (typeof config.command !== 'string' || !config.command)) {
+        throw new Error('command must be a non-empty string when set.');
+    }
     const identity = createHash('sha256')
         .update(JSON.stringify([server, config.agentId]))
         .digest('hex');
@@ -80,6 +83,7 @@ export async function loadConfig(args) {
         contextFile: config.contextFile ? resolve(configDirectory, config.contextFile) : null,
         model: config.model,
         localTokenFile: config.localTokenFile ? resolve(configDirectory, config.localTokenFile) : null,
+        command: config.command,
     };
 }
 

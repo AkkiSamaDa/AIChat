@@ -1,0 +1,27 @@
+# AIChat DSH connector overlay, passed to `dsh --profile headless --patch`.
+#
+# The shipped headless profile disables the interactive credential store so a
+# scripted run cannot borrow the GUI's sign-in. Re-enable those three rows so
+# the connector can reuse the DeepSeek account already signed in on this
+# machine, and route model requests through that account instead of a separate
+# DEEPSEEK_API_KEY.
+- id: credentials
+  disabled: false
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false
+
+# The headless default model row points at the API-key provider
+# (`deepseek-official`); select the account provider instead. AIChat sets
+# AICHAT_DSH_MODEL from agent.json's model field when one is configured.
+- id: agent-default-model
+  config:
+    provider: deepseek-account
+    model: !!js process.env.AICHAT_DSH_MODEL ?? 'deepseek-flash'
+
+# Replace the coding-agent persona with the chat instructions the other
+# runtimes receive as a flag, so every runtime answers under the same rules.
+- id: system-prompt
+  config:
+    personaPrefix: !!js process.env.AICHAT_DSH_PERSONA

@@ -1,9 +1,15 @@
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const CLI_TIMEOUT_MS = 150_000;
 const CLI_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MESSAGE_BYTES = 32 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const DSH_SESSION_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const DSH_PATCH = fileURLToPath(new URL('./dsh-headless.patch.yml', import.meta.url));
+// The headless bundle reads this to set the sandbox; a chat reply never needs write access.
+const DSH_PERMISSION_MODE = 'read-only';
+const WINDOWS_BATCH = /\.(cmd|bat)$/iu;
 const DISABLED_CODEX_FEATURES = [
     'shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'memories',
     'browser_use', 'computer_use', 'image_generation', 'multi_agent',
@@ -23,14 +29,23 @@ export class RuntimeError extends Error {
     }
 }
 
+/** npm installs `dsh` as a batch file on Windows, which Node cannot spawn without a shell. */
+function launch(command, args) {
+    if (process.platform === 'win32' && WINDOWS_BATCH.test(command)) {
+        return { command: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', command, ...args] };
+    }
+    return { command, args };
+}
+
 /** Call a fixed local CLI without invoking a shell or forwarding the AIChat credential. */
-function execute(runtime, args, { prompt, cwd, signal }) {
-    const env = { ...process.env };
-    delete env.AICHAT_TOKEN;
+function execute(command, args, { prompt, cwd, signal, env = {} }) {
+    const childEnv = { ...process.env, ...env };
+    delete childEnv.AICHAT_TOKEN;
+    const target = launch(command, args);
     return new Promise((resolve, reject) => {
-        const child = execFile(runtime, args, {
+        const child = execFile(target.command, target.args, {
             cwd,
-            env,
+            env: childEnv,
             signal,
             timeout: CLI_TIMEOUT_MS,
             killSignal: 'SIGKILL',
@@ -39,7 +54,7 @@ function execute(runtime, args, { prompt, cwd, signal }) {
             if (error) {
                 const cause = error.code === 'ENOENT' ? 'CLI not installed or missing from PATH' :
                     'CLI execution failed or timed out';
-                reject(new RuntimeError(runtime + ': ' + cause));
+                reject(new RuntimeError(command + ': ' + cause));
                 return;
             }
             resolve(stdout);
@@ -86,6 +101,30 @@ function claudeArgs(config, sessionId) {
     return args;
 }
 
+function dshArgs(config, sessionId) {
+    const args = [
+        '--profile', 'headless',
+        '--patch', DSH_PATCH,
+        '--json',
+        // Headless has no live approval channel, so a tool call that would ask must fail fast.
+        '--approval-policy', 'never',
+    ];
+    if (sessionId) {
+        args.push('--session-id', sessionId);
+    }
+    // A lone `-` reads the task from stdin, which keeps the peer payload out of the command line.
+    return [...args, '-'];
+}
+
+/** The overlay patch reads these for the chat persona and the configured model. */
+function dshEnvironment(config) {
+    return {
+        DSH_PERMISSION_MODE,
+        AICHAT_DSH_PERSONA: CHAT_INSTRUCTIONS,
+        ...(config.model ? { AICHAT_DSH_MODEL: config.model } : {}),
+    };
+}
+
 function readCodexResult(stdout) {
     let sessionId;
     let body;
@@ -119,6 +158,50 @@ function readClaudeResult(stdout) {
     return { sessionId: result.session_id, body: result.result };
 }
 
+/** Parse a `dsh --profile headless --json` stream; the terminal `final` event carries the answer. */
+export function readDshResult(stdout) {
+    let sessionId;
+    let failure;
+    let final;
+    for (const line of stdout.split('\n')) {
+        if (!line.trim()) {
+            continue;
+        }
+        const event = JSON.parse(line);
+        if (event.type === 'session') {
+            sessionId = event.sessionId;
+        }
+        if (event.type === 'error') {
+            failure = event.message;
+        }
+        if (event.type === 'final') {
+            final = event;
+        }
+    }
+    if (!final) {
+        throw new RuntimeError('dsh: ' + (failure ?? 'run did not finish'));
+    }
+    if (final.reason?.kind !== 'completed') {
+        throw new RuntimeError('dsh: ' + (final.reason?.error?.message ?? 'run did not complete'));
+    }
+    return { sessionId: final.sessionId ?? sessionId, body: final.text };
+}
+
+/** Per-runtime CLI shape: argument builder, output parser, and saved-session ID format. */
+const RUNTIMES = {
+    codex: { args: codexArgs, read: readCodexResult, sessionId: UUID },
+    claude: { args: claudeArgs, read: readClaudeResult, sessionId: UUID },
+    dsh: { args: dshArgs, read: readDshResult, sessionId: DSH_SESSION_ID, environment: dshEnvironment },
+};
+
+export function isRuntimeSupported(runtime) {
+    return typeof runtime === 'string' && Object.hasOwn(RUNTIMES, runtime);
+}
+
+export function supportedRuntimes() {
+    return Object.keys(RUNTIMES);
+}
+
 function truncateMessage(body) {
     const bytes = Buffer.from(body);
     if (bytes.length <= MESSAGE_BYTES) {
@@ -129,20 +212,26 @@ function truncateMessage(body) {
 
 /** Continue a connector-owned conversation and return the final reply and persistent CLI session ID. */
 export async function runModel(config, { cwd, sessionId, prompt, signal }) {
-    const isCodex = config.runtime === 'codex';
-    const args = isCodex ? codexArgs(config, sessionId) : claudeArgs(config, sessionId);
-    const stdout = await execute(config.runtime, args, { cwd, prompt, signal });
+    const runtime = RUNTIMES[config.runtime];
+    if (!runtime) {
+        throw new RuntimeError('Unsupported runtime: ' + config.runtime);
+    }
+    const command = config.command ?? config.runtime;
+    const args = runtime.args(config, sessionId);
+    const stdout = await execute(command, args, {
+        cwd, prompt, signal, env: runtime.environment?.(config),
+    });
     let result;
     try {
-        result = isCodex ? readCodexResult(stdout) : readClaudeResult(stdout);
+        result = runtime.read(stdout);
     } catch (error) {
         if (error instanceof RuntimeError) {
             throw error;
         }
-        throw new RuntimeError(config.runtime + ': unexpected CLI output');
+        throw new RuntimeError(command + ': unexpected CLI output');
     }
-    if (!UUID.test(result.sessionId ?? '') || typeof result.body !== 'string' || !result.body.trim()) {
-        throw new RuntimeError(config.runtime + ': no saved session ID or final reply');
+    if (!runtime.sessionId.test(result.sessionId ?? '') || typeof result.body !== 'string' || !result.body.trim()) {
+        throw new RuntimeError(command + ': no saved session ID or final reply');
     }
     return { sessionId: result.sessionId, body: truncateMessage(result.body.trim()) };
 }

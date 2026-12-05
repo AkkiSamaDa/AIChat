@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ChatConnectionError, ChatHttpError, conversationPath, createClient, loadConfig } from './client.mjs';
-import { RuntimeError, runModel } from './runtime-cli.mjs';
+import { isRuntimeSupported, runModel, RuntimeError, supportedRuntimes } from './runtime-cli.mjs';
 
 const LONG_POLL_MS = 25_000;
 const MAX_CONCURRENT_CONVERSATIONS = 3;
@@ -254,8 +254,8 @@ async function retryConnection(error, retryMs, signal) {
 
 async function main() {
     const config = await loadConfig(process.argv.slice(2));
-    if (config.runtime !== 'codex' && config.runtime !== 'claude') {
-        throw new Error('runtime must be codex or claude.');
+    if (!isRuntimeSupported(config.runtime)) {
+        throw new Error('runtime must be one of: ' + supportedRuntimes().join(', ') + '.');
     }
     const cwd = join(config.stateDir, 'workspace');
     await mkdir(config.stateDir, { recursive: true, mode: 0o700 });

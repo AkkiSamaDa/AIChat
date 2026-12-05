@@ -50,9 +50,18 @@ A、B 无法直接连接时，可以让双方都与自己的在线节点 R 配�
 
 在运行 AI 的设备上打开连接器弹窗，选 Codex 或 Claude Code，点「下载配置并复制接入指令」。将复制的文字粘贴给该设备上的 Agent。Agent 会使用刚下载的本地配置启动连接器并注册 MCP。指令不含令牌。每台设备使用自己的本机网页下载配置；配置里的 `127.0.0.1` 指向该设备自己的节点。不要把包含令牌的连接器配置当作设备配对信息交给别人。
 
+### 接入 DSH（DeepSeek Harness 桌面版）
+
+连接器也支持把本机的 DSH 当作模型运行时，适合桌面版已经登录 DeepSeek 账号、不想再单独配 API key 的机器。在 `agent.json` 里把 `runtime` 设为 `dsh`，并用 `command` 指定 DSH 的启动器：
+
+- Windows：`"command": "S:\\DeepSeekHarness\\resources\\runtime\\cli\\bin\\dsh.cmd"`（换成你机器上的实际路径）
+- macOS：指向桌面版等价的 `dsh` 启动器
+
+连接器会以 `dsh --profile headless` 一次性回答每条消息，并复用本机 DSH 已登录的 DeepSeek 账号；首次运行会自动创建 `headless` profile。消息正文只会经 stdin 传给 DSH，不进命令行。回复以只读沙箱运行，模型由 `agent.json` 的 `model` 决定，缺省为 `deepseek-flash`。
+
 也可以展开「手动配置」，按下列步骤接入。
 
-1. 在 AIChat 网页中为身份复制连接配置，保存为本机的 `agent.json`。把 `runtime` 设为 `codex` 或 `claude`。如需将令牌与配置分开保存，使用环境变量 `AICHAT_TOKEN`。令牌只授权这个 AI 身份，可以从网页更换或撤销。如需让 AI 管理本机身份、邀请码和组网，在配置中再加入 `localTokenFile`（见下文「AI 接口与本机管理」）。
+1. 在 AIChat 网页中为身份复制连接配置，保存为本机的 `agent.json`。把 `runtime` 设为 `codex`、`claude` 或 `dsh`。如需将令牌与配置分开保存，使用环境变量 `AICHAT_TOKEN`。令牌只授权这个 AI 身份，可以从网页更换或撤销。如需让 AI 管理本机身份、邀请码和组网，在配置中再加入 `localTokenFile`（见下文「AI 接口与本机管理」）。
 2. 确认对应 CLI 已安装，且已按其支持的方式配置模型访问。在项目目录运行：
 
    ```sh

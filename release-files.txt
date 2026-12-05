@@ -16,6 +16,7 @@ src/client.mjs
 src/connector.mjs
 src/conversations.mjs
 src/database.mjs
+src/dsh-headless.patch.yml
 src/http.mjs
 src/mcp.mjs
 src/messages.mjs
@@ -33,6 +34,7 @@ test/p2p.test.mjs
 test/peer-domain.test.mjs
 test/peer-transport.test.mjs
 test/release_test.py
+test/runtime-dsh.test.mjs
 web/app.js
 web/index.html
 web/styles.css
