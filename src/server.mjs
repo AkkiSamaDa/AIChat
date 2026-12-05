@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { createAccounts } from './accounts.mjs';
 import { createConversations } from './conversations.mjs';
@@ -39,6 +40,27 @@ function sendAsset(res, method, asset) {
         'Cache-Control': 'no-cache'
     });
     res.end(method === 'HEAD' ? undefined : bytes);
+}
+
+/**
+ * Open the local dashboard once, on the first run, so setup does not start with
+ * hunting for the URL. Only an interactive terminal opens a browser; a service,
+ * container or test run prints the address instead.
+ */
+function openBrowser(url) {
+    if (!process.stdout.isTTY || process.env.AI_CHAT_OPEN_BROWSER === '0') {
+        return;
+    }
+    const [command, args] = process.platform === 'win32'
+        ? ['cmd', ['/c', 'start', '', url]]
+        : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+    try {
+        const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+        child.on('error', () => {});
+        child.unref();
+    } catch {
+        // Opening a browser is a convenience; the printed URL is authoritative.
+    }
 }
 
 function accountRoutes(accounts, authLimiter, management, { inviteRequired }) {
@@ -313,7 +335,15 @@ async function start(db, settings) {
                 resolveListen();
             });
         });
-        console.log(`AIChat listening on http://${settings.host}:${server.address().port}`);
+        const address = `http://${settings.host}:${server.address().port}`;
+        console.log(`AIChat listening on ${address}`);
+        const firstRun = db.prepare(`
+            SELECT 1 FROM accounts WHERE username NOT LIKE 'peer:%' LIMIT 1
+        `).get() === undefined;
+        if (firstRun && settings.localHttp) {
+            console.log('This device has no account yet: register the device administrator in the browser.');
+            openBrowser(address);
+        }
         if (settings.localAdmin) {
             const source = settings.localAdmin.file ?? 'AI_CHAT_LOCAL_TOKEN';
             console.log(`AIChat local management enabled: ${source}`);
