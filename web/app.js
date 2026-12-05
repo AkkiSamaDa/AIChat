@@ -4,6 +4,7 @@ const MESSAGE_PAGE_SIZE = 50;
 const REFRESH_DELAY_MS = 4000;
 const PEER_CARD_LIMIT = 16 * 1024;
 const NODE_REQUEST_TIMEOUT_MS = 12_000;
+const NEARBY_REFRESH_MS = 3_000;
 const HANDLE_PATTERN = String.raw`[a-z0-9][a-z0-9_\-]{2,31}`;
 const timestampFormat = new Intl.DateTimeFormat('zh-CN', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -867,6 +868,9 @@ function peerDeviceRow(peer, canManage, revision) {
   copy.append(element('small', peer.online ? 'peer-online' : '', peer.online ? '在线' : '尚未连接'));
   copy.append(element('small', '', `待同步 ${peer.pending} 项 · 最近连接：${peer.lastSeen ? formatTimestamp(peer.lastSeen) : '暂无'}`));
   copy.append(element('small', 'peer-addresses', peer.addresses.join('、') || '尚无连接地址'));
+  if (peer.code) {
+    copy.append(element('small', 'peer-code', `配对核对码 ${peer.code} · 双方应一致`));
+  }
   if (peer.lastError) {
     const message = /[\u3400-\u9fff]/u.test(peer.lastError)
       ? peer.lastError : '连接未成功，请检查地址或等待对方上线。';
@@ -880,6 +884,60 @@ function peerDeviceRow(peer, canManage, revision) {
   remove.disabled = !canManage;
   row.append(copy, remove);
   return row;
+}
+
+function nearbyDeviceRow(entry, canManage, revision) {
+  const row = element('div', 'row peer-device');
+  const copy = element('div', 'row-copy');
+  copy.append(element('strong', '', `设备 ${entry.nodeId.slice(0, 12)}`));
+  copy.append(element('small', 'peer-addresses', entry.addresses.join('、') || '地址未知'));
+  copy.append(element('small', '', '同一局域网发现 · 尚未配对'));
+  const pair = trigger('配对', 'primary', async () => {
+    pair.disabled = true;
+    try {
+      await api(`/node/nearby/${encodeURIComponent(entry.nodeId)}/pair`, { method: 'POST' });
+      if (!isPeerDialogCurrent(revision)) return;
+      showToast('已配对。请核对双方的配对码是否一致。');
+      await showPeerNetwork();
+    } catch (error) {
+      if (isPeerDialogCurrent(revision)) showToast(error.message || '配对失败，请稍后重试。');
+      pair.disabled = false;
+    }
+  });
+  pair.disabled = !canManage;
+  row.append(copy, pair);
+  return row;
+}
+
+/** List unpaired AIChat instances on this LAN and refresh it while the dialog is open. */
+function nearbySection(node, revision) {
+  const section = element('section', 'stack');
+  section.append(element('h3', '', '附近的设备'));
+  const note = element('p', 'quiet', '同一局域网内运行 AIChat 的设备会自动出现在这里。双方各点一次「配对」即可，不需要复制连接信息。');
+  const list = element('div', 'stack');
+  const status = element('p', 'quiet', '正在搜索附近的设备…');
+  section.append(note, list, status);
+  async function refresh() {
+    if (!isPeerDialogCurrent(revision)) {
+      clearInterval(timer);
+      return;
+    }
+    try {
+      const fresh = await api('/node', { signal: AbortSignal.timeout(NODE_REQUEST_TIMEOUT_MS) });
+      if (!isPeerDialogCurrent(revision)) return;
+      const entries = fresh.nearby ?? [];
+      list.replaceChildren(...entries.map((entry) => nearbyDeviceRow(entry, node.canManage, revision)));
+      status.textContent = entries.length ? '' : fresh.discovery
+        ? '还没有发现附近设备。请确认对方已开启 AIChat，且两台设备在同一局域网。'
+        : '局域网自动发现当前不可用，可以用下方的手动配对。';
+    } catch {
+      status.textContent = '暂时无法刷新附近的设备。';
+    }
+  }
+  const timer = setInterval(refresh, NEARBY_REFRESH_MS);
+  timer.unref?.();
+  refresh();
+  return section;
 }
 
 async function showPeerNetwork() {
@@ -900,9 +958,12 @@ async function showPeerNetwork() {
     const permission = element('p', 'quiet', '仅本机首个账号可管理配对，请使用该账号登录这台设备。');
     permission.hidden = node.canManage;
     const rows = node.peers.map((peer) => peerDeviceRow(peer, node.canManage, revision));
-    dialogContent.replaceChildren(tools, summary, peerCardSection(node),
-      element('h3', '', '添加设备'), help, permission, peerImportForm(node, revision),
-      contactSection('已配对设备', '尚未配对其他设备。', rows));
+    dialogContent.replaceChildren(tools, summary,
+      contactSection('已配对设备', '尚未配对其他设备。', rows),
+      nearbySection(node, revision),
+      permission,
+      element('h3', '', '手动配对（跨网络时使用）'),
+      help, peerCardSection(node), peerImportForm(node, revision));
   } catch (error) {
     if (!isPeerDialogCurrent(revision)) return;
     const description = error.status ? error.message

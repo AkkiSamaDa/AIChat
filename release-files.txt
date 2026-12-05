@@ -33,6 +33,7 @@ test/fixtures/runtime-doubles.mjs
 test/messenger.test.mjs
 test/p2p.test.mjs
 test/peer-domain.test.mjs
+test/peer-discovery.test.mjs
 test/peer-transport.test.mjs
 test/release_test.py
 test/runtime-dsh.test.mjs

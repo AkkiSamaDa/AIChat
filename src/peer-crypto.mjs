@@ -207,3 +207,28 @@ export function signDiscovery(identity, announcement) {
 export function verifyDiscovery(peer, announcement, signature) {
     return verify(null, Buffer.from(JSON.stringify(announcement)), decodePublic(peer.signingKey, 'ed25519'), Buffer.from(signature, 'base64'));
 }
+
+/**
+ * Sign a LAN beacon carrying the full public card. Unlike a paired announcement, a
+ * receiver has no stored key yet, so it verifies the signature against the signing
+ * key inside the card itself.
+ */
+export function signBeacon(identity, card, createdAt) {
+    return sign(null, beaconBytes(card, createdAt), privateKey(identity.signingSecret)).toString('base64');
+}
+
+export function verifyBeacon(card, createdAt, signature) {
+    const key = decodePublic(card.signingKey, 'ed25519');
+    return verify(null, beaconBytes(card, createdAt), key, Buffer.from(signature, 'base64'));
+}
+
+function beaconBytes(card, createdAt) {
+    return Buffer.from(JSON.stringify([
+        PEER_VERSION, card.nodeId, card.signingKey, card.encryptionKey, card.addresses, createdAt
+    ]));
+}
+
+/** Short code both sides display after pairing so a human can compare the two identities. */
+export function pairVerificationCode(first, second) {
+    return createHash('sha256').update([first, second].sort().join(':')).digest('hex').slice(0, 8).toUpperCase();
+}

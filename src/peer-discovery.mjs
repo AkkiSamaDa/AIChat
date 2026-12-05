@@ -1,11 +1,15 @@
 import { createSocket } from 'node:dgram';
 import { networkInterfaces } from 'node:os';
-import { PEER_VERSION, signDiscovery, verifyDiscovery, peerAddress } from './peer-crypto.mjs';
+import {
+    PEER_VERSION, parsePeerCard, peerAddress, signBeacon, signDiscovery, verifyBeacon, verifyDiscovery
+} from './peer-crypto.mjs';
 
 const DISCOVERY_GROUP = '239.255.32.10';
 const DISCOVERY_PORT = 38471;
 const ANNOUNCEMENT_INTERVAL_MS = 5000;
 const ANNOUNCEMENT_AGE_MS = 60_000;
+const NEARBY_TTL_MS = 15_000;
+const MAX_NEARBY = 64;
 const MAX_ANNOUNCEMENT_BYTES = 8192;
 
 /** Return interface endpoints suitable for LAN announcements; WAN endpoints are entered explicitly. */
@@ -50,12 +54,36 @@ export function parseDiscoveryAnnouncement(bytes, lookup, remoteAddress) {
     }
 }
 
-/** Discover only already-paired identities. The owner must close this instance before closing its database. */
+/**
+ * Parse an unpaired LAN beacon. The card is self-certifying: the datagram is accepted
+ * only when the card's own signing key produced the signature, its addresses still
+ * point at the datagram source, and the timestamp is fresh. Nothing is trusted or
+ * paired here; the card only becomes a candidate the owner can confirm in the UI.
+ */
+export function parseDiscoveryBeacon(bytes, remoteAddress) {
+    if (bytes.length > MAX_ANNOUNCEMENT_BYTES) return null;
+    try {
+        const message = JSON.parse(bytes.toString('utf8'));
+        if (message?.kind !== 'beacon') return null;
+        const { createdAt, signature } = message;
+        if (!Number.isSafeInteger(createdAt) || Math.abs(Date.now() - createdAt) > ANNOUNCEMENT_AGE_MS) return null;
+        if (typeof signature !== 'string' || signature.length > 128) return null;
+        const card = parsePeerCard(message.card);
+        if (!verifyBeacon(card, createdAt, signature)) return null;
+        const addresses = card.addresses.filter((address) => new URL(address).hostname === remoteAddress);
+        return addresses.length ? { card, addresses } : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Discover paired identities and keep a short-lived list of unpaired neighbours for one-click pairing. */
 export function createPeerDiscovery(identity, options) {
     let socket = null;
     let timer = null;
     let error = null;
     let isClosed = false;
+    const nearby = new Map();
 
     function announce() {
         if (!socket || isClosed) {
@@ -66,13 +94,46 @@ export function createPeerDiscovery(identity, options) {
             addresses: options.addresses(), createdAt: Date.now()
         };
         const body = Buffer.from(JSON.stringify({ announcement, signature: signDiscovery(identity, announcement) }));
-        socket.send(body, DISCOVERY_PORT, DISCOVERY_GROUP, (failure) => {
+        socket.send(body, options.port ?? DISCOVERY_PORT, DISCOVERY_GROUP, (failure) => {
+            if (failure) error = failure.message;
+        });
+        const card = options.card();
+        const createdAt = Date.now();
+        const beacon = Buffer.from(JSON.stringify({
+            kind: 'beacon', card, createdAt, signature: signBeacon(identity, card, createdAt)
+        }));
+        socket.send(beacon, options.port ?? DISCOVERY_PORT, DISCOVERY_GROUP, (failure) => {
             if (failure) error = failure.message;
         });
     }
 
+    function rememberNearby(card, addresses) {
+        if (card.nodeId === identity.nodeId) {
+            return;
+        }
+        if (nearby.size >= MAX_NEARBY && !nearby.has(card.nodeId)) {
+            nearby.delete(nearby.keys().next().value);
+        }
+        nearby.set(card.nodeId, { card, addresses, lastSeen: Date.now() });
+    }
+
+    function nearbyEntries() {
+        const now = Date.now();
+        for (const [nodeId, entry] of nearby) {
+            if (now - entry.lastSeen > NEARBY_TTL_MS) {
+                nearby.delete(nodeId);
+            }
+        }
+        return [...nearby.values()].sort((first, second) => second.lastSeen - first.lastSeen);
+    }
+
     function receive(bytes, remote) {
         if (isClosed) return;
+        const beacon = parseDiscoveryBeacon(bytes, remote.address);
+        if (beacon) {
+            rememberNearby(beacon.card, beacon.addresses);
+            return;
+        }
         // A signed endpoint must match the datagram source. Replaying a beacon at another
         // address must not redirect a peer to a machine which never signed that address.
         const found = parseDiscoveryAnnouncement(bytes, options.lookup, remote.address);
@@ -85,7 +146,7 @@ export function createPeerDiscovery(identity, options) {
         socket.on('error', (failure) => { error = failure.message; });
         await new Promise((resolve) => {
             socket.once('error', resolve);
-            socket.bind(DISCOVERY_PORT, '0.0.0.0', resolve);
+            socket.bind(options.port ?? DISCOVERY_PORT, '0.0.0.0', resolve);
         });
         if (error) {
             return;
@@ -118,5 +179,5 @@ export function createPeerDiscovery(identity, options) {
         socket = null;
     }
 
-    return { start, close, status: () => ({ enabled: true, error }) };
+    return { start, close, nearby: nearbyEntries, status: () => ({ enabled: true, error }) };
 }

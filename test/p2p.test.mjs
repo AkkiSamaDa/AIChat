@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
+import { createPeerIdentity, pairVerificationCode, signBeacon } from '../src/peer-crypto.mjs';
 import { installRuntimeDouble } from './fixtures/runtime-doubles.mjs';
 
 const PROJECT = fileURLToPath(new URL('..', import.meta.url));
@@ -60,7 +62,41 @@ async function startNode(node) {
   }, `${node.name} local listener`);
 }
 
-async function makeNode(t, name) {
+async function freeUdpPort() {
+  const socket = createSocket('udp4');
+  await new Promise((resolve) => socket.bind(0, '127.0.0.1', resolve));
+  const { port } = socket.address();
+  await new Promise((resolve) => socket.close(resolve));
+  return port;
+}
+
+async function localToken(node) {
+  return until(async () => {
+    try {
+      return (await readFile(path.join(node.directory, 'local-token'), 'utf8')).trim();
+    } catch {
+      return null;
+    }
+  }, `${node.name} local management token`);
+}
+
+/** Unicast a beacon, the same datagram a real LAN peer would multicast. */
+async function sendBeacon(port, identity, card) {
+  const createdAt = Date.now();
+  const message = { kind: 'beacon', card, createdAt, signature: signBeacon(identity, card, createdAt) };
+  const socket = createSocket('udp4');
+  await new Promise((resolve) => socket.bind(0, '127.0.0.1', resolve));
+  try {
+    await new Promise((resolve, reject) => socket.send(
+      Buffer.from(JSON.stringify(message)), port, '127.0.0.1',
+      (error) => error ? reject(error) : resolve(),
+    ));
+  } finally {
+    await new Promise((resolve) => socket.close(resolve));
+  }
+}
+
+async function makeNode(t, name, { discovery = false, discoveryPort = null } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), `aichat-p2p-${name}-`));
   const dbPath = path.join(directory, 'chat.sqlite');
   const env = {
@@ -68,9 +104,12 @@ async function makeNode(t, name) {
     AI_CHAT_DB: dbPath,
     AI_CHAT_HOST: '127.0.0.1', AI_CHAT_PORT: '0',
     AI_CHAT_P2P: '1', AI_CHAT_PEER_HOST: '127.0.0.1',
-    AI_CHAT_PEER_PORT: '0', AI_CHAT_DISCOVERY: '0',
+    AI_CHAT_PEER_PORT: '0', AI_CHAT_DISCOVERY: discovery ? '1' : '0',
     AI_CHAT_REQUIRE_INVITE: '0', AI_CHAT_SECURE_COOKIE: '0',
   };
+  if (discoveryPort !== null) {
+    env.AI_CHAT_DISCOVERY_PORT = String(discoveryPort);
+  }
   delete env.AICHAT_TOKEN;
   delete env.AI_CHAT_PEER_ADVERTISE;
   const node = { name, directory, dbPath, env, process: null, baseUrl: null, workers: [] };
@@ -599,4 +638,30 @@ test('connectors on independent P2P nodes consume and reply through their local 
     const calls = (await readFile(worker.tracePath, 'utf8')).trim().split('\n');
     assert.equal(calls.length, 1, 'Automatic replies must not trigger another model invocation');
   }
+});
+
+test('a LAN beacon pairs a nearby device without exchanging cards', { timeout: 30_000 }, async (t) => {
+  const discoveryPort = await freeUdpPort();
+  const node = await makeNode(t, 'nearby', { discovery: true, discoveryPort });
+  const token = await localToken(node);
+  const identity = createPeerIdentity();
+  const card = {
+    version: 1, nodeId: identity.nodeId, signingKey: identity.signingKey,
+    encryptionKey: identity.encryptionKey, addresses: ['http://127.0.0.1:32111'],
+  };
+
+  await sendBeacon(discoveryPort, identity, card);
+  const nearby = await until(async () => {
+    const status = await request(node, 'GET', '/api/local/status', { token });
+    return status.data.node.nearby.find((entry) => entry.nodeId === identity.nodeId);
+  }, 'nearby beacon');
+  assert.deepEqual(nearby.addresses, card.addresses);
+
+  const paired = await request(node, 'POST', `/api/local/node/peers/nearby/${identity.nodeId}`, { token });
+  assert.equal(paired.status, 200, JSON.stringify(paired.data));
+
+  const status = await request(node, 'GET', '/api/local/status', { token });
+  const peer = status.data.node.peers.find((entry) => entry.nodeId === identity.nodeId);
+  assert.ok(peer, 'the beacon device is paired');
+  assert.equal(peer.code, pairVerificationCode(status.data.node.card.nodeId, identity.nodeId));
 });

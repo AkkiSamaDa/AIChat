@@ -100,6 +100,17 @@ export function createManagement({ db, accounts, transport, peerDomain, waiters 
         return { peer };
     }
 
+    function pairNearby(nodeId) {
+        const node = requireTransport();
+        const peer = atomic(db, () => {
+            const result = node.pairNearby(nodeId);
+            peerDomain.publishProfiles([result.nodeId]);
+            return result;
+        });
+        node.kick();
+        return { peer };
+    }
+
     function unpair(nodeId) {
         requireTransport().remove(nodeId);
         return { ok: true };
@@ -107,6 +118,6 @@ export function createManagement({ db, accounts, transport, peerDomain, waiters 
 
     return {
         firstLocalAccount, localAccount, requireTransport, nodeSnapshot,
-        createIdentity, rotateToken, rotateAgentToken, createInvite, pair, unpair
+        createIdentity, rotateToken, rotateAgentToken, createInvite, pair, pairNearby, unpair
     };
 }

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { HttpError } from './database.mjs';
 import {
-    MAX_EXCHANGE_BYTES, PEER_VERSION, openPacket, parsePeerCard,
+    MAX_EXCHANGE_BYTES, PEER_VERSION, openPacket, pairVerificationCode, parsePeerCard,
     peerAddress, sealPacket, verifyPacket
 } from './peer-crypto.mjs';
 import { createPeerDiscovery, interfaceAddresses } from './peer-discovery.mjs';
@@ -350,7 +350,7 @@ export function createPeerTransport(db, options) {
         port = server.address().port;
         if (options.discovery !== false) {
             discovery = createPeerDiscovery(identity, {
-                addresses, lookup: store.peer,
+                addresses, lookup: store.peer, card, port: options.discoveryPort,
                 onPeer: (nodeId, found) => { store.discover(nodeId, found); kick(); }
             });
             await discovery.start();
@@ -405,14 +405,30 @@ export function createPeerTransport(db, options) {
         });
     }
 
+    /** Pair a device that published a beacon on this LAN; the owner chose it in the UI. */
+    function pairNearby(nodeId) {
+        const entry = discovery?.nearby().find((candidate) => candidate.card.nodeId === nodeId);
+        if (!entry) {
+            throw new HttpError(404, '这台设备已不在附近，请刷新后重试。');
+        }
+        return pair(entry.card);
+    }
+
     function status() {
+        const current = store.status();
+        const peers = current.peers.map((peer) => ({
+            ...peer, code: pairVerificationCode(identity.nodeId, peer.nodeId)
+        }));
         return {
-            ...store.status(), addresses: addresses(), port,
+            ...current, peers, addresses: addresses(), port,
             listening: server?.listening ? `http://${ipHost(host)}:${port}` : null,
             discovery: discovery?.status() ?? { enabled: false, error: null },
+            nearby: discovery?.nearby().map((entry) => ({
+                nodeId: entry.card.nodeId, addresses: entry.addresses, lastSeen: entry.lastSeen
+            })) ?? [],
             error: unexpectedError
         };
     }
 
-    return { start, close, card, pair, publish, status, remove, kick };
+    return { start, close, card, pair, pairNearby, publish, status, remove, kick };
 }

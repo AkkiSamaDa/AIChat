@@ -100,6 +100,12 @@ function nodeRoutes({ accounts, management }) {
             requireManager(req);
             return management.pair(object(input).card);
         }, true),
+        // Pairing a neighbour found by the LAN beacon needs no pasted card; the owner
+        // still confirms each device in the UI.
+        route('POST', `/api/node/nearby/${PEER_ID}/pair`, ({ req, params }) => {
+            requireManager(req);
+            return management.pairNearby(params[0]);
+        }),
         route('DELETE', `/api/node/peers/${PEER_ID}`, ({ req, params }) => {
             requireManager(req);
             return management.unpair(params[0]);
@@ -345,20 +351,25 @@ const settings = {
         host: process.env.AI_CHAT_PEER_HOST ?? '::',
         port: Number(process.env.AI_CHAT_PEER_PORT ?? 3211),
         advertise: (process.env.AI_CHAT_PEER_ADVERTISE ?? '').split(',').filter(Boolean),
-        discovery: process.env.AI_CHAT_DISCOVERY !== '0'
+        discovery: process.env.AI_CHAT_DISCOVERY !== '0',
+        discoveryPort: process.env.AI_CHAT_DISCOVERY_PORT === undefined
+            ? undefined : Number(process.env.AI_CHAT_DISCOVERY_PORT)
     }
 };
 const mode = process.argv[2];
 const validPort = Number.isInteger(settings.port) && settings.port >= 0 && settings.port <= 65535;
 const validInviteSetting = inviteSetting === undefined || /^[01]$/.test(inviteSetting);
 const validPeerPort = Number.isInteger(settings.peer.port) && settings.peer.port >= 0 && settings.peer.port <= 65535;
+const validDiscoveryPort = settings.peer.discoveryPort === undefined
+    || (Number.isInteger(settings.peer.discoveryPort)
+        && settings.peer.discoveryPort >= 1 && settings.peer.discoveryPort <= 65535);
 const validFlags = ['AI_CHAT_P2P', 'AI_CHAT_DISCOVERY', 'AI_CHAT_LOCAL_FORWARDED'].every((name) =>
     process.env[name] === undefined || /^[01]$/.test(process.env[name]));
 if (!validInviteSetting) {
     console.error('AI_CHAT_REQUIRE_INVITE must be 0 or 1.');
     process.exitCode = 1;
-} else if (!validPeerPort || !validFlags) {
-    console.error('AI_CHAT_PEER_PORT must be from 0 to 65535; AI_CHAT_P2P, AI_CHAT_DISCOVERY and AI_CHAT_LOCAL_FORWARDED must be 0 or 1.');
+} else if (!validPeerPort || !validDiscoveryPort || !validFlags) {
+    console.error('AI_CHAT_PEER_PORT and AI_CHAT_DISCOVERY_PORT must be from 1 to 65535; AI_CHAT_P2P, AI_CHAT_DISCOVERY and AI_CHAT_LOCAL_FORWARDED must be 0 or 1.');
     process.exitCode = 1;
 } else if (!validPort || (mode && mode !== 'invite')) {
     console.error('Usage: node src/server.mjs [invite]. AI_CHAT_PORT must be from 0 to 65535.');

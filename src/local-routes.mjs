@@ -93,6 +93,8 @@ export function createLocalRoutes({ db, management, waiters, settings, token, ex
             guard('revoke identity token', ({ params }) => management.rotateAgentToken(params[0], true))),
         route('POST', '/api/local/invites', guard('create invite', () => ({ invite: management.createInvite() }))),
         route('POST', '/api/local/node/peers', guard('pair device', ({ input }) => management.pair(input?.card)), true, authorizeEarly),
+        route('POST', `/api/local/node/peers/nearby/${PEER_ID}`,
+            guard('pair nearby device', ({ params }) => management.pairNearby(params[0]))),
         route('DELETE', `/api/local/node/peers/${PEER_ID}`,
             guard('unpair device', ({ params }) => management.unpair(params[0])))
     ];
