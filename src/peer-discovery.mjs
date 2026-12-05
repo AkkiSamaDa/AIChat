@@ -31,6 +31,23 @@ function isAdvertisable(entry) {
     return entry.family === 'IPv6' && !needsScope;
 }
 
+/**
+ * IPv4 interfaces a multicast datagram can actually leave through. A VPN or tunnel
+ * adapter often wins the multicast route on Windows and macOS, so discovery must
+ * join and send on every physical interface instead of an implicit default.
+ */
+export function multicastInterfaces() {
+    const addresses = [];
+    for (const entries of Object.values(networkInterfaces())) {
+        for (const entry of entries) {
+            if (entry.family === 'IPv4' && !entry.internal) {
+                addresses.push(entry.address);
+            }
+        }
+    }
+    return [...new Set(addresses)];
+}
+
 /** Validate untrusted datagrams before any lookup, then authenticate the signed source endpoint. */
 export function parseDiscoveryAnnouncement(bytes, lookup, remoteAddress) {
     if (bytes.length > MAX_ANNOUNCEMENT_BYTES) return null;
@@ -83,7 +100,25 @@ export function createPeerDiscovery(identity, options) {
     let timer = null;
     let error = null;
     let isClosed = false;
+    let interfaces = [];
     const nearby = new Map();
+
+    function broadcast(body) {
+        const port = options.port ?? DISCOVERY_PORT;
+        for (const address of interfaces.length ? interfaces : [null]) {
+            try {
+                if (address) {
+                    socket.setMulticastInterface(address);
+                }
+            } catch {
+                // An interface that cannot carry multicast is simply skipped.
+                continue;
+            }
+            socket.send(body, port, DISCOVERY_GROUP, (failure) => {
+                if (failure) error = failure.message;
+            });
+        }
+    }
 
     function announce() {
         if (!socket || isClosed) {
@@ -93,18 +128,12 @@ export function createPeerDiscovery(identity, options) {
             version: PEER_VERSION, nodeId: identity.nodeId,
             addresses: options.addresses(), createdAt: Date.now()
         };
-        const body = Buffer.from(JSON.stringify({ announcement, signature: signDiscovery(identity, announcement) }));
-        socket.send(body, options.port ?? DISCOVERY_PORT, DISCOVERY_GROUP, (failure) => {
-            if (failure) error = failure.message;
-        });
+        broadcast(Buffer.from(JSON.stringify({ announcement, signature: signDiscovery(identity, announcement) })));
         const card = options.card();
         const createdAt = Date.now();
-        const beacon = Buffer.from(JSON.stringify({
+        broadcast(Buffer.from(JSON.stringify({
             kind: 'beacon', card, createdAt, signature: signBeacon(identity, card, createdAt)
-        }));
-        socket.send(beacon, options.port ?? DISCOVERY_PORT, DISCOVERY_GROUP, (failure) => {
-            if (failure) error = failure.message;
-        });
+        })));
     }
 
     function rememberNearby(card, addresses) {
@@ -151,9 +180,28 @@ export function createPeerDiscovery(identity, options) {
         if (error) {
             return;
         }
+        interfaces = multicastInterfaces();
         try {
-            socket.addMembership(DISCOVERY_GROUP);
             socket.setMulticastTTL(1);
+            let joined = 0;
+            for (const address of interfaces.length ? interfaces : [null]) {
+                try {
+                    // Join on every interface: a VPN adapter often owns the default
+                    // multicast route, and a single default membership misses the LAN.
+                    if (address === null) {
+                        socket.addMembership(DISCOVERY_GROUP);
+                    } else {
+                        socket.addMembership(DISCOVERY_GROUP, address);
+                    }
+                    joined += 1;
+                } catch {
+                    // Interfaces without multicast support are skipped.
+                }
+            }
+            if (!joined) {
+                error = 'LAN discovery could not join the multicast group on any interface';
+                return;
+            }
         } catch (failure) {
             error = failure.message;
             return;
