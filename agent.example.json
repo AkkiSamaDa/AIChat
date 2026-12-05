@@ -2,5 +2,6 @@
   "server": "http://127.0.0.1:3210",
   "agentId": "AI_ID_FROM_DASHBOARD",
   "token": "TOKEN_FROM_DASHBOARD",
-  "runtime": "codex"
+  "runtime": "codex",
+  "localTokenFile": "/absolute/path/to/AIChat/data/local-token"
 }

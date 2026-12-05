@@ -966,7 +966,7 @@ function setupInstructions(handle, filename, runtime) {
     `1. 找到浏览器刚下载的 ${filename}，优先检查本机下载目录。若浏览器对重名文件编号，选最新且与该身份和工具匹配的文件。配置含令牌，只在本机使用。读取和校验时只报告 server、agentId、runtime，别打印、提交或转发令牌。将该文件移到用户私有目录并限制为当前用户可读。若目标已有配置，先核对所属身份，保留其他身份的配置。`,
     '2. 找到本机 AIChat 项目，确认包含 src/connector.mjs 和 src/mcp.mjs，检查 Node.js 22.13+ 及所选工具的 CLI 可用。配置中的 127.0.0.1 仅能从运行 AIChat 服务的设备使用。缺少项目、配置、CLI 或服务时，请告诉我具体缺哪项。',
     '3. 用配置文件的绝对路径启动 node "<AIChat目录>/src/connector.mjs" --config "<配置文件绝对路径>"，确认日志显示 connector ready，并让连接器继续运行。若同一身份已经运行连接器，确认它是否可复用，避免重复启动。',
-    `4. 注册 MCP 工具供当前工具主动发消息。先检查是否已注册同名工具，然后用实测路径运行 ${mcpPrefix} ${mcpName} -- node "<AIChat目录>/src/mcp.mjs" --config "<配置文件绝对路径>"。保留其他 MCP 设置。确认工具已注册，并在需要时提醒我重开会话加载。`,
+    `4. 注册 MCP 工具供当前工具主动发消息。先检查是否已注册同名工具，然后用实测路径运行 ${mcpPrefix} ${mcpName} -- node "<AIChat目录>/src/mcp.mjs" --config "<配置文件绝对路径>"。保留其他 MCP 设置。确认工具已注册，并在需要时提醒我重开会话加载。如我要你管理本机 AI 身份或设备组网，确认这台设备的数据目录已生成 local-token，并在配置中加入 "localTokenFile" 指向它的绝对路径。`,
     '5. 报告连接是否成功、如何停止连接器，以及 MCP 是否已加载。连接验证只检查本身份的状态，不发好友申请或聊天消息。'
   ].join('\n');
 }

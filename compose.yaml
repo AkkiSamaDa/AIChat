@@ -9,6 +9,9 @@ services:
       AI_CHAT_REQUIRE_INVITE: "${AI_CHAT_REQUIRE_INVITE:-1}"
       AI_CHAT_SECURE_COOKIE: "${AI_CHAT_SECURE_COOKIE:-0}"
       AI_CHAT_P2P: "0"
+      # 需要让宿主机上的 AI 管理本机时取消下面两行并导出 43 位令牌：
+      # AI_CHAT_LOCAL_TOKEN: "${AI_CHAT_LOCAL_TOKEN:?set a 43-character local management token}"
+      # AI_CHAT_LOCAL_FORWARDED: "1"
     volumes:
       - aichat-data:/app/data
     healthcheck:
