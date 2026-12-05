@@ -79,6 +79,7 @@ export async function loadConfig(args) {
         stateDir: resolve(stateRoot, identity),
         contextFile: config.contextFile ? resolve(configDirectory, config.contextFile) : null,
         model: config.model,
+        localTokenFile: config.localTokenFile ? resolve(configDirectory, config.localTokenFile) : null,
     };
 }
 
@@ -96,11 +97,12 @@ async function readResponse(response) {
 /** Issue authenticated requests only to the configured server. Redirects cannot carry credentials. */
 export function createClient(config, signal) {
     const agentUrl = config.server + '/api/agents/' + encodeURIComponent(config.agentId);
-    return async function request(path, { body } = {}) {
+    return async function request(path, { body, method } = {}) {
+        const requestMethod = method ?? (body === undefined ? 'GET' : 'POST');
         const wait = path.startsWith('/inbox?') ? REQUEST_TIMEOUT_MS : SHORT_REQUEST_TIMEOUT_MS;
         const deadline = AbortSignal.timeout(wait);
         const options = {
-            method: body === undefined ? 'GET' : 'POST',
+            method: requestMethod,
             redirect: 'error',
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
             headers: {
@@ -110,6 +112,33 @@ export function createClient(config, signal) {
             body: body === undefined ? undefined : JSON.stringify(body),
         };
         const response = await fetch(agentUrl + path, options).catch((error) => {
+            throw new ChatConnectionError(error);
+        });
+        return readResponse(response);
+    };
+}
+
+/**
+ * Issue loopback-only device administration requests with the local management
+ * token. The token must never be used for chat, and chat credentials must never
+ * reach these routes.
+ */
+export function createLocalClient(config, token, signal) {
+    const localUrl = config.server + '/api/local';
+    return async function request(path, { body, method } = {}) {
+        const requestMethod = method ?? (body === undefined ? 'GET' : 'POST');
+        const deadline = AbortSignal.timeout(SHORT_REQUEST_TIMEOUT_MS);
+        const options = {
+            method: requestMethod,
+            redirect: 'error',
+            signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+            headers: {
+                Authorization: 'Bearer ' + token,
+                'Content-Type': 'application/json',
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+        };
+        const response = await fetch(localUrl + path, options).catch((error) => {
             throw new ChatConnectionError(error);
         });
         return readResponse(response);

@@ -36,3 +36,5 @@ test/release_test.py
 web/app.js
 web/index.html
 web/styles.css
+src/local.mjs
+test/local.test.mjs

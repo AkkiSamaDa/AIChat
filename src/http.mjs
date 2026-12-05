@@ -9,6 +9,25 @@ const AUTH_BUCKETS = 4096;
 const AUTH_CONCURRENCY = 8;
 const PRESENCE_TTL = 3 * 60 * 1000;
 
+export const AGENT_ID_PATTERN = '([a-f0-9-]{36})';
+export const PEER_ID_PATTERN = '([a-f0-9]{64})';
+export const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+export const LOOPBACK_HOST_HEADER = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
+
+export function route(method, path, handler, needsBody = false) {
+    return { method, pattern: new RegExp(`^${path}$`), handler, needsBody };
+}
+
+export function matchRoute(routes, method, path) {
+    for (const routeInfo of routes) {
+        const match = routeInfo.pattern.exec(path);
+        if (match && routeInfo.method === method) {
+            return { ...routeInfo, params: match.slice(1) };
+        }
+    }
+    return null;
+}
+
 export function sendJson(res, body, status = 200, extra = {}) {
     res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',

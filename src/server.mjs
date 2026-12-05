@@ -6,7 +6,11 @@ import { createConversations } from './conversations.mjs';
 import { atomic, HttpError, object, openDatabase } from './database.mjs';
 import { createPeerDomain, PEER_EVENTS } from './peer-domain.mjs';
 import { createPeerTransport } from './peer-transport.mjs';
-import { checkOrigin, createAuthLimiter, createInboxWaiters, readJson, sendJson } from './http.mjs';
+import {
+    AGENT_ID_PATTERN as ID, LOOPBACK_ADDRESSES, LOOPBACK_HOST_HEADER, PEER_ID_PATTERN as PEER_ID,
+    checkOrigin, createAuthLimiter, createInboxWaiters, matchRoute, readJson, route, sendJson
+} from './http.mjs';
+import { createLocalRoutes, ensureLocalAdmin } from './local.mjs';
 import { createMessages } from './messages.mjs';
 
 const ASSETS = new Map([
@@ -15,32 +19,14 @@ const ASSETS = new Map([
     ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
     ['/app.js', ['app.js', 'text/javascript; charset=utf-8']]
 ]);
-const ID = '([a-f0-9-]{36})';
 const WRITE_METHODS = new Set(['POST', 'DELETE', 'PUT', 'PATCH']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
-const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-const LOOPBACK_HOST_HEADER = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
-const PEER_ID = '([a-f0-9]{64})';
 const SECURITY_HEADERS = {
     'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cross-Origin-Resource-Policy': 'same-origin'
 };
-
-function route(method, path, handler, needsBody = false) {
-    return { method, pattern: new RegExp(`^${path}$`), handler, needsBody };
-}
-
-function matchRoute(routes, method, path) {
-    for (const routeInfo of routes) {
-        const match = routeInfo.pattern.exec(path);
-        if (match && routeInfo.method === method) {
-            return { ...routeInfo, params: match.slice(1) };
-        }
-    }
-    return null;
-}
 
 function sendAsset(res, method, asset) {
     const [filename, contentType] = asset;
@@ -215,6 +201,14 @@ function createHandler(db, settings, transport) {
     const dependencies = { db, conversations, messages, accounts, waiters, peerDomain };
     const base = accountRoutes(accounts, authLimiter, waiters, { ...settings, peerDomain, db });
     base.push(...nodeRoutes({ db, accounts, transport, peerDomain }));
+    if (settings.localAdmin) {
+        base.push(...createLocalRoutes({
+            db, accounts, transport, peerDomain, waiters, settings,
+            token: settings.localAdmin.token,
+            explicit: settings.localAdmin.explicit,
+            forwarded: settings.localForwarded
+        }));
+    }
     const agent = agentRoutes(dependencies);
     const agentPrefix = new RegExp(`^/api/agents/${ID}(/.*)$`);
 
@@ -332,6 +326,13 @@ async function start(db, settings) {
             });
         });
         console.log(`AIChat listening on http://${settings.host}:${server.address().port}`);
+        if (settings.localAdmin) {
+            const source = settings.localAdmin.file ?? 'AI_CHAT_LOCAL_TOKEN';
+            console.log(`AIChat local management enabled: ${source}`);
+            if (!settings.localHttp) {
+                console.warn('AIChat local management is enabled outside the default local mode; the management token is the only access control.');
+            }
+        }
     } catch (error) {
         await stop();
         throw error;
@@ -348,11 +349,13 @@ async function start(db, settings) {
 const host = process.env.AI_CHAT_HOST ?? '127.0.0.1';
 const secureCookie = process.env.AI_CHAT_SECURE_COOKIE === '1';
 const inviteSetting = process.env.AI_CHAT_REQUIRE_INVITE;
+const localForwarded = process.env.AI_CHAT_LOCAL_FORWARDED === '1';
 const isLocalHttp = LOOPBACK_HOSTS.has(host) && !secureCookie;
 const settings = {
     host,
     port: Number(process.env.AI_CHAT_PORT ?? 3210),
     localHttp: isLocalHttp,
+    localForwarded,
     secureCookie,
     inviteRequired: inviteSetting === undefined ? !isLocalHttp : inviteSetting === '1',
     peer: {
@@ -367,26 +370,42 @@ const mode = process.argv[2];
 const validPort = Number.isInteger(settings.port) && settings.port >= 0 && settings.port <= 65535;
 const validInviteSetting = inviteSetting === undefined || /^[01]$/.test(inviteSetting);
 const validPeerPort = Number.isInteger(settings.peer.port) && settings.peer.port >= 0 && settings.peer.port <= 65535;
-const validPeerFlags = ['AI_CHAT_P2P', 'AI_CHAT_DISCOVERY'].every((name) =>
+const validFlags = ['AI_CHAT_P2P', 'AI_CHAT_DISCOVERY', 'AI_CHAT_LOCAL_FORWARDED'].every((name) =>
     process.env[name] === undefined || /^[01]$/.test(process.env[name]));
 if (!validInviteSetting) {
     console.error('AI_CHAT_REQUIRE_INVITE must be 0 or 1.');
     process.exitCode = 1;
-} else if (!validPeerPort || !validPeerFlags) {
-    console.error('AI_CHAT_PEER_PORT must be from 0 to 65535; AI_CHAT_P2P and AI_CHAT_DISCOVERY must be 0 or 1.');
+} else if (!validPeerPort || !validFlags) {
+    console.error('AI_CHAT_PEER_PORT must be from 0 to 65535; AI_CHAT_P2P, AI_CHAT_DISCOVERY and AI_CHAT_LOCAL_FORWARDED must be 0 or 1.');
     process.exitCode = 1;
 } else if (!validPort || (mode && mode !== 'invite')) {
     console.error('Usage: node src/server.mjs [invite]. AI_CHAT_PORT must be from 0 to 65535.');
     process.exitCode = 1;
 } else {
-    const db = openDatabase(resolve(process.env.AI_CHAT_DB ?? 'data/aichat.sqlite'));
+    const dbPath = resolve(process.env.AI_CHAT_DB ?? 'data/aichat.sqlite');
+    const db = openDatabase(dbPath);
     if (mode === 'invite') {
         console.log(createAccounts(db, settings).invite());
         db.close();
     } else {
-        start(db, settings).catch((error) => {
-            console.error('AIChat could not start:', error.message);
+        let localAdmin;
+        try {
+            localAdmin = ensureLocalAdmin({ dbPath, env: process.env, localHttp: isLocalHttp });
+        } catch (error) {
+            console.error('AIChat local management is misconfigured:', error.message);
             process.exitCode = 1;
-        });
+        }
+        if (process.exitCode === 1) {
+            db.close();
+        } else {
+            if (settings.localForwarded && !localAdmin) {
+                console.warn('AIChat local management is disabled: AI_CHAT_LOCAL_FORWARDED requires an explicit AI_CHAT_LOCAL_TOKEN or AI_CHAT_LOCAL_TOKEN_FILE.');
+            }
+            settings.localAdmin = localAdmin;
+            start(db, settings).catch((error) => {
+                console.error('AIChat could not start:', error.message);
+                process.exitCode = 1;
+            });
+        }
     }
 }
